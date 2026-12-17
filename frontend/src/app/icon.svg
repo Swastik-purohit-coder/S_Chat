@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="schatGrad" x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="#0B0D12"/>
+  <rect x="2" y="2" width="60" height="60" rx="14" stroke="url(#schatGrad)" stroke-opacity="0.55" stroke-width="2"/>
+  <path d="M39 20.5C39 17.8 36 16 30.8 16C25.5 16 22.5 18.4 22.5 21.8C22.5 25.5 26 27 31.3 28.2C36.8 29.4 40.5 31.1 40.5 35.8C40.5 40.1 36.6 42.8 30.2 42.8C24.8 42.8 21.5 40.7 20.8 37.3" stroke="url(#schatGrad)" stroke-width="4.2" stroke-linecap="round"/>
+  <path d="M22 48.5H42" stroke="#22D3EE" stroke-width="3.2" stroke-linecap="round" stroke-opacity="0.9"/>
+  <circle cx="46" cy="18" r="2.8" fill="#22D3EE"/>
+</svg>

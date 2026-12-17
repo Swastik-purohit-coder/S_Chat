@@ -1,0 +1,133 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-background: #0b0d12;
+  --color-sidebar: #07090d;
+  --color-surface: #12151e;
+  --color-surface-elevated: #181c28;
+  --color-surface-hover: #1f2433;
+  --color-foreground: #f4f5f8;
+  --color-muted: #a1a7b8;
+  --color-subtle: #6b7280;
+  --color-border: rgba(255, 255, 255, 0.07);
+  --color-border-strong: rgba(255, 255, 255, 0.13);
+  --color-accent: #6366f1;
+  --color-accent-hover: #4f46e5;
+  --color-accent-cyan: #22d3ee;
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body {
+  height: 100%;
+  background-color: var(--color-background);
+  color: var(--color-foreground);
+  font-family: var(--font-sans);
+}
+
+/* Subtle dark scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.13) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: rgba(255, 255, 255, 0.13);
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(255, 255, 255, 0.24);
+}
+
+/* Syntax highlighting for rehype-highlight */
+.hljs {
+  color: #e4e7f0;
+  background: transparent;
+}
+
+.hljs-comment,
+.hljs-quote {
+  color: #6b7280;
+  font-style: italic;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-subst {
+  color: #a78bfa;
+}
+
+.hljs-number,
+.hljs-literal,
+.hljs-variable,
+.hljs-template-variable,
+.hljs-tag .hljs-attr {
+  color: #fbbf24;
+}
+
+.hljs-string,
+.hljs-doctag {
+  color: #34d399;
+}
+
+.hljs-title,
+.hljs-section,
+.hljs-selector-id {
+  color: #60a5fa;
+}
+
+.hljs-type,
+.hljs-class .hljs-title,
+.hljs-built_in {
+  color: #22d3ee;
+}
+
+.hljs-attribute,
+.hljs-name,
+.hljs-tag {
+  color: #f472b6;
+}
+
+.hljs-meta {
+  color: #94a3b8;
+}
+
+@keyframes pulse-dot {
+  0%,
+  80%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.85);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-pulse-dot-1 {
+  animation: pulse-dot 1.2s infinite ease-in-out;
+}
+
+.animate-pulse-dot-2 {
+  animation: pulse-dot 1.2s infinite ease-in-out 0.15s;
+}
+
+.animate-pulse-dot-3 {
+  animation: pulse-dot 1.2s infinite ease-in-out 0.3s;
+}

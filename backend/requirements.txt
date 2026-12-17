@@ -1,0 +1,11 @@
+fastapi
+uvicorn
+httpx
+python-dotenv
+pydantic-settings
+sqlalchemy
+pg8000
+alembic
+pyjwt
+pwdlib[argon2]
+email-validator

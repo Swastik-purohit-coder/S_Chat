@@ -1,0 +1,230 @@
+from collections.abc import AsyncGenerator
+import json
+import logging
+import re
+
+import httpx
+
+from app.core.config import (
+    OLLAMA_BASE_URL,
+    OLLAMA_KEEP_ALIVE,
+    OLLAMA_MODEL,
+    OLLAMA_NUM_CTX,
+    OLLAMA_NUM_PREDICT,
+    OLLAMA_TEMPERATURE,
+    OLLAMA_TIMEOUT_SECONDS,
+    OLLAMA_TOP_P,
+)
+
+logger = logging.getLogger(__name__)
+
+_GREETING_PATTERN = re.compile(
+    r"^(hi|hello|hey|yo|sup|good\s+(morning|afternoon|evening)|greetings|thanks|thank\s+you)[!.,\s]*$",
+    re.IGNORECASE,
+)
+_THINK_TAG_PATTERN = re.compile(r"<think>.*?</think>\s*", re.DOTALL)
+
+_async_client: httpx.AsyncClient | None = None
+
+
+class AIProviderError(RuntimeError):
+    """Structured error raised when Ollama inference fails."""
+
+    def __init__(self, message: str, status_code: int = 502) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def init_ai_client() -> httpx.AsyncClient:
+    """Create a persistent pooled AsyncClient for Ollama requests."""
+    global _async_client
+    if _async_client is None or _async_client.is_closed:
+        _async_client = httpx.AsyncClient(
+            base_url=OLLAMA_BASE_URL,
+            timeout=httpx.Timeout(
+                connect=10.0,
+                read=OLLAMA_TIMEOUT_SECONDS,
+                write=30.0,
+                pool=10.0,
+            ),
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        )
+    return _async_client
+
+
+async def close_ai_client() -> None:
+    """Close the shared Ollama HTTP client gracefully on shutdown."""
+    global _async_client
+    if _async_client is not None and not _async_client.is_closed:
+        await _async_client.aclose()
+    _async_client = None
+
+
+def _get_client() -> httpx.AsyncClient:
+    return init_ai_client()
+
+
+def is_simple_greeting(messages: list[dict[str, str]]) -> bool:
+    """Return True when the latest user turn is a short conversational greeting."""
+    for msg in reversed(messages):
+        if msg.get("role") == "user":
+            return bool(_GREETING_PATTERN.match((msg.get("content") or "").strip()))
+    return False
+
+
+def _prepare_payload(messages: list[dict[str, str]], *, stream: bool) -> dict[str, object]:
+    simple_greeting = is_simple_greeting(messages)
+    prepared_messages = [dict(m) for m in messages]
+
+    if simple_greeting and prepared_messages and prepared_messages[0].get("role") == "system":
+        prepared_messages[0]["content"] = (
+            f"{prepared_messages[0]['content']} "
+            "For simple greetings, keep internal thinking minimal and reply warmly in 1 concise sentence."
+        )
+
+    return {
+        "model": OLLAMA_MODEL,
+        "messages": prepared_messages,
+        "stream": stream,
+        "keep_alive": OLLAMA_KEEP_ALIVE,
+        "options": {
+            "num_ctx": OLLAMA_NUM_CTX,
+            "num_predict": min(OLLAMA_NUM_PREDICT, 512) if simple_greeting else OLLAMA_NUM_PREDICT,
+            "temperature": OLLAMA_TEMPERATURE,
+            "top_p": OLLAMA_TOP_P,
+        },
+    }
+
+
+def _clean_content(text: str) -> str:
+    """Strip any stray <think> wrapper if emitted directly in content."""
+    return _THINK_TAG_PATTERN.sub("", text).strip() if "<think>" in text else text
+
+
+async def warm_up_model() -> None:
+    """Preload the Ollama model into VRAM on startup without generating tokens."""
+    client = _get_client()
+    try:
+        response = await client.post(
+            "/api/chat",
+            json={
+                "model": OLLAMA_MODEL,
+                "messages": [],
+                "keep_alive": OLLAMA_KEEP_ALIVE,
+                "options": {"num_ctx": OLLAMA_NUM_CTX},
+            },
+            timeout=60.0,
+        )
+        response.raise_for_status()
+        logger.info("Ollama model '%s' warmed up (keep_alive=%s).", OLLAMA_MODEL, OLLAMA_KEEP_ALIVE)
+    except Exception as exc:
+        logger.warning("Ollama startup warm-up skipped (%s): %s", OLLAMA_MODEL, exc)
+
+
+async def generate_ai_response(messages: list[dict[str, str]]) -> str:
+    """Send a non-streaming chat completion request to local Ollama."""
+    client = _get_client()
+    payload = _prepare_payload(messages, stream=False)
+
+    try:
+        response = await client.post("/api/chat", json=payload)
+        response.raise_for_status()
+        data = response.json()
+        raw_reply = data.get("message", {}).get("content", "")
+        reply = _clean_content(raw_reply) if isinstance(raw_reply, str) else ""
+
+        if not reply.strip():
+            raise AIProviderError("Empty response from Ollama", status_code=502)
+
+        return reply
+
+    except AIProviderError:
+        raise
+    except httpx.ConnectError as error:
+        raise AIProviderError(
+            "Ollama is not running. Please start Ollama.",
+            status_code=503,
+        ) from error
+    except httpx.TimeoutException as error:
+        raise AIProviderError(
+            "AI response timed out.",
+            status_code=504,
+        ) from error
+    except httpx.HTTPStatusError as error:
+        raise AIProviderError(
+            f"Ollama error: HTTP {error.response.status_code}",
+            status_code=502,
+        ) from error
+    except (httpx.RequestError, ValueError) as error:
+        raise AIProviderError(
+            "Invalid or unreachable response from Ollama.",
+            status_code=502,
+        ) from error
+
+
+async def stream_ai_response(
+    messages: list[dict[str, str]],
+) -> AsyncGenerator[dict[str, object], None]:
+    """Stream Ollama /api/chat NDJSON tokens as structured events."""
+    client = _get_client()
+    payload = _prepare_payload(messages, stream=True)
+    has_content = False
+
+    try:
+        async with client.stream("POST", "/api/chat", json=payload) as response:
+            response.raise_for_status()
+
+            async for line in response.aiter_lines():
+                if not line:
+                    continue
+
+                try:
+                    chunk = json.loads(line)
+                except ValueError:
+                    continue
+
+                if chunk.get("error"):
+                    raise AIProviderError(str(chunk["error"]), status_code=502)
+
+                msg = chunk.get("message") or {}
+                thinking_delta = msg.get("thinking")
+                if isinstance(thinking_delta, str) and thinking_delta:
+                    yield {"type": "thinking", "delta": thinking_delta}
+
+                content_delta = msg.get("content")
+                if isinstance(content_delta, str) and content_delta:
+                    has_content = True
+                    yield {"type": "delta", "delta": content_delta}
+
+                if chunk.get("done"):
+                    if not has_content:
+                        raise AIProviderError("Empty response from Ollama", status_code=502)
+                    yield {
+                        "type": "done",
+                        "prompt_tokens": int(chunk.get("prompt_eval_count") or 0),
+                        "completion_tokens": int(chunk.get("eval_count") or 0),
+                    }
+                    return
+
+    except AIProviderError:
+        raise
+    except httpx.ConnectError as error:
+        raise AIProviderError(
+            "Ollama is not running. Please start Ollama.",
+            status_code=503,
+        ) from error
+    except httpx.TimeoutException as error:
+        raise AIProviderError(
+            "AI response timed out.",
+            status_code=504,
+        ) from error
+    except httpx.HTTPStatusError as error:
+        raise AIProviderError(
+            f"Ollama error: HTTP {error.response.status_code}",
+            status_code=502,
+        ) from error
+    except (httpx.RequestError, ValueError) as error:
+        raise AIProviderError(
+            "Invalid or unreachable response from Ollama.",
+            status_code=502,
+        ) from error
