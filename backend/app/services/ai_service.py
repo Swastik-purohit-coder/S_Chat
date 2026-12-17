@@ -2,10 +2,12 @@ from collections.abc import AsyncGenerator
 import json
 import logging
 import re
+from urllib.parse import urlsplit
 
 import httpx
 
 from app.core.config import (
+    IS_PRODUCTION,
     OLLAMA_BASE_URL,
     OLLAMA_KEEP_ALIVE,
     OLLAMA_MODEL,
@@ -35,12 +37,34 @@ class AIProviderError(RuntimeError):
         self.status_code = status_code
 
 
+def _ensure_ollama_configured() -> None:
+    """Fail fast with a clear 503 error if Ollama is unconfigured or points to localhost in production."""
+    if not OLLAMA_BASE_URL:
+        raise AIProviderError(
+            "AI service is not configured for production. Set OLLAMA_BASE_URL to a reachable endpoint.",
+            status_code=503,
+        )
+
+    parsed = urlsplit(OLLAMA_BASE_URL)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise AIProviderError(
+            "AI service URL is invalid. Configure a valid http/https OLLAMA_BASE_URL.",
+            status_code=503,
+        )
+
+    if IS_PRODUCTION and (parsed.hostname or "").lower() in {"localhost", "127.0.0.1", "::1"}:
+        raise AIProviderError(
+            "Localhost Ollama URLs are not reachable in production. Set OLLAMA_BASE_URL to a hosted endpoint.",
+            status_code=503,
+        )
+
+
 def init_ai_client() -> httpx.AsyncClient:
     """Create a persistent pooled AsyncClient for Ollama requests."""
     global _async_client
     if _async_client is None or _async_client.is_closed:
         _async_client = httpx.AsyncClient(
-            base_url=OLLAMA_BASE_URL,
+            base_url=OLLAMA_BASE_URL or "http://127.0.0.1:11434",
             timeout=httpx.Timeout(
                 connect=10.0,
                 read=OLLAMA_TIMEOUT_SECONDS,
@@ -103,6 +127,9 @@ def _clean_content(text: str) -> str:
 
 async def warm_up_model() -> None:
     """Preload the Ollama model into VRAM on startup without generating tokens."""
+    if not OLLAMA_BASE_URL:
+        logger.info("Ollama startup warm-up skipped: OLLAMA_BASE_URL is not configured.")
+        return
     client = _get_client()
     try:
         response = await client.post(
@@ -123,6 +150,7 @@ async def warm_up_model() -> None:
 
 async def generate_ai_response(messages: list[dict[str, str]]) -> str:
     """Send a non-streaming chat completion request to local Ollama."""
+    _ensure_ollama_configured()
     client = _get_client()
     payload = _prepare_payload(messages, stream=False)
 
@@ -166,6 +194,7 @@ async def stream_ai_response(
     messages: list[dict[str, str]],
 ) -> AsyncGenerator[dict[str, object], None]:
     """Stream Ollama /api/chat NDJSON tokens as structured events."""
+    _ensure_ollama_configured()
     client = _get_client()
     payload = _prepare_payload(messages, stream=True)
     has_content = False

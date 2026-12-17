@@ -106,6 +106,45 @@ Open [http://localhost:3000](http://localhost:3000).
 
 ---
 
+## Production Deployment
+
+**Frontend**
+- URL: https://s-chat-iota.vercel.app
+- Hosting: Vercel
+
+**Backend**
+- URL: https://s-chat-3ijy.vercel.app
+- Hosting: Vercel
+- Framework: FastAPI
+
+**Backend Health Endpoints**
+- https://s-chat-3ijy.vercel.app/health
+- https://s-chat-3ijy.vercel.app/health/ready
+
+**Production Environment Configuration**
+
+Frontend Vercel environment variable:
+`NEXT_PUBLIC_API_URL=https://s-chat-3ijy.vercel.app`
+
+> **Note:** Updating `.env.example` or local `.env` files does not update Vercel automatically. Configure `NEXT_PUBLIC_API_URL` in the Vercel Dashboard for the frontend project and redeploy so the live frontend connects to the deployed backend.
+
+Backend Vercel environment variables (names only; configure values securely in the Vercel Dashboard and never commit secrets):
+- `ENVIRONMENT`
+- `DATABASE_URL`
+- `JWT_SECRET_KEY`
+- `FRONTEND_URL`
+- `CORS_ORIGINS`
+- `COOKIE_SECURE`
+- `COOKIE_SAMESITE`
+- `OLLAMA_BASE_URL`
+- `OLLAMA_MODEL`
+- `OLLAMA_WARMUP_ON_STARTUP`
+- `OLLAMA_TIMEOUT_SECONDS`
+
+> **AI Runtime Note:** Live AI chat and regeneration in production require a separately hosted, authenticated HTTPS `OLLAMA_BASE_URL` endpoint. Localhost Ollama URLs (`http://127.0.0.1:11434`) cannot be reached from Vercel serverless functions.
+
+---
+
 ## Backend API Base URL & Deployment Configuration
 
 To connect **S_Chat** or **any external website** to this backend after deploying, replace the base URL below with your deployed backend domain:
@@ -113,14 +152,14 @@ To connect **S_Chat** or **any external website** to this backend after deployin
 | Environment | `API_BASE_URL` | Interactive Docs (Swagger) |
 | :--- | :--- | :--- |
 | **Local Development** | `http://127.0.0.1:8001` | `http://127.0.0.1:8001/docs` |
-| **After Deployment (Example)** | `https://api.your-domain.com` | `https://api.your-domain.com/docs` |
+| **Production (Vercel)** | `https://s-chat-3ijy.vercel.app` | `https://s-chat-3ijy.vercel.app/docs` |
 
 ### Updating Allowed Website Origins (CORS)
 
-1. **For your own frontend**: Set `FRONTEND_URL` in `backend/.env` to your deployed website URL (e.g. `https://your-website.com`) and set `NEXT_PUBLIC_API_URL` in `frontend/.env.local` to your deployed backend URL.
-2. **To allow multiple external websites**: Update `allowed_origins` in [backend/app/main.py](file:///c:/PROJECTS/ai-chat-platform/backend/app/main.py) to include every allowed website origin (for example `["https://site-a.com", "https://site-b.com"]`).  
+1. **For your own frontend**: Set `FRONTEND_URL=https://s-chat-iota.vercel.app` on the backend and `NEXT_PUBLIC_API_URL=https://s-chat-3ijy.vercel.app` on the frontend in Vercel Dashboard.
+2. **To allow external websites (another site using this backend as a chatbot)**: Add your website's origin(s) to the `CORS_ORIGINS` environment variable on the backend Vercel project (comma-separated, no trailing slash — e.g. `https://s-chat-iota.vercel.app,https://your-other-site.com`) and redeploy.  
    *(Note: Keep explicit origins rather than `"*"` when `allow_credentials=True` is enabled so cookies and `Authorization` headers work cleanly across browsers.)*
-3. **Production HTTPS Cookies**: Set `COOKIE_SECURE=true` in `backend/.env` when serving over HTTPS (and `COOKIE_SAMESITE=none` if the external site calls `/api/v1/auth/refresh` cross-site with credentials).
+3. **Production HTTPS Cookies**: Set `COOKIE_SECURE=true` in production (and `COOKIE_SAMESITE=none` only if an external browser site calls `/api/v1/auth/refresh` cross-site with cookies instead of using a server-side proxy).
 
 ---
 
@@ -162,15 +201,30 @@ Replace `{{API_BASE_URL}}` with `http://127.0.0.1:8001` locally or your deployed
 
 ---
 
-## Integrating This Backend Into Any Website
+## Integrating This Backend Into Any Website (Chatbot Process)
 
-Change **only `API_BASE_URL`** in the snippets below after deploying your FastAPI backend.
+If you want to embed **S_Chat** as a chatbot inside **another website or project**, use the deployed backend base URL **`https://s-chat-3ijy.vercel.app`** (or `http://127.0.0.1:8001` during local development) and follow this process:
+
+### Which Backend Endpoints to Use
+
+| Step | Purpose | Endpoint |
+| :--- | :--- | :--- |
+| **1. Allow Website (CORS)** | Whitelist your other website's origin | Add origin to `CORS_ORIGINS` in Backend Vercel Env Vars (skip if calling from a backend server) |
+| **2. Authenticate** | Register or log in to obtain `access_token` | `POST https://s-chat-3ijy.vercel.app/api/v1/auth/register` or `POST https://s-chat-3ijy.vercel.app/api/v1/auth/login` |
+| **3. Send Message (Standard JSON)** | Simplest chatbot request/response | `POST https://s-chat-3ijy.vercel.app/api/v1/chat/` |
+| **3. Send Message (Streaming SSE)** | Real-time token-by-token typing response | `POST https://s-chat-3ijy.vercel.app/api/v1/chat/stream` |
+| **4. Continue Thread** | Reuse the returned `conversation_id` on next message | Pass `"conversation_id": "<uuid>"` in the `/api/v1/chat/` or `/api/v1/chat/stream` body |
+| **5. Load / Manage History** | Fetch past chats or regenerate last reply | `GET /api/v1/conversations/`, `GET /api/v1/conversations/{id}`, `POST /api/v1/chat/regenerate` |
+
+> **Prerequisites for Production:**
+> - Browser clients must be listed in `CORS_ORIGINS` on the backend Vercel project (`https://s-chat-3ijy.vercel.app`).
+> - Live AI responses require `OLLAMA_BASE_URL` on the backend Vercel project to point to a reachable, authenticated HTTPS Ollama server.
 
 ### 1. Authenticate & Get an Access Token (Browser `fetch`)
 
 ```js
-// Change this to your deployed backend URL (e.g. "https://api.your-domain.com")
-const API_BASE_URL = "http://127.0.0.1:8001";
+// Use your deployed backend URL (or "http://127.0.0.1:8001" locally)
+const API_BASE_URL = "https://s-chat-3ijy.vercel.app";
 
 async function loginToSChat(email, password) {
   const res = await fetch(`${API_BASE_URL}/api/v1/auth/login`, {
@@ -189,7 +243,7 @@ async function loginToSChat(email, password) {
 ### 2. Standard JSON Chat Request (`POST /api/v1/chat/`)
 
 ```js
-const API_BASE_URL = "http://127.0.0.1:8001";
+const API_BASE_URL = "https://s-chat-3ijy.vercel.app";
 
 async function sendChatMessage(accessToken, message, conversationId = null) {
   const res = await fetch(`${API_BASE_URL}/api/v1/chat/`, {
@@ -217,7 +271,7 @@ async function sendChatMessage(accessToken, message, conversationId = null) {
 ### 3. Streaming Chat Request (`POST /api/v1/chat/stream` via SSE)
 
 ```js
-const API_BASE_URL = "http://127.0.0.1:8001";
+const API_BASE_URL = "https://s-chat-3ijy.vercel.app";
 
 async function streamChatMessage(accessToken, message, conversationId, onDelta) {
   const res = await fetch(`${API_BASE_URL}/api/v1/chat/stream`, {
@@ -267,12 +321,12 @@ async function streamChatMessage(accessToken, message, conversationId, onDelta) 
 
 ```bash
 # 1. Login and copy access_token
-curl -X POST http://127.0.0.1:8001/api/v1/auth/login \
+curl -X POST https://s-chat-3ijy.vercel.app/api/v1/auth/login \
   -H "Content-Type: application/json" \
   -d '{"email":"you@example.com","password":"YourPassword123"}'
 
 # 2. Send a chat message
-curl -X POST http://127.0.0.1:8001/api/v1/chat/ \
+curl -X POST https://s-chat-3ijy.vercel.app/api/v1/chat/ \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer YOUR_ACCESS_TOKEN" \
   -d '{"message":"Hello S_Chat!"}'

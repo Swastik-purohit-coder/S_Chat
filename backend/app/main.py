@@ -7,9 +7,9 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from app.core.config import (
+    ALLOWED_ORIGINS,
     APP_NAME,
     APP_VERSION,
-    FRONTEND_URL,
     OLLAMA_MODEL,
     OLLAMA_WARMUP_ON_STARTUP,
 )
@@ -44,21 +44,11 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-allowed_origins = list(
-    dict.fromkeys(
-        [
-            "http://localhost:3000",
-            "http://127.0.0.1:3000",
-            FRONTEND_URL.rstrip("/"),
-        ]
-    )
-)
-
 app.add_middleware(RequestIDMiddleware)
 app.add_middleware(RateLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=allowed_origins,
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

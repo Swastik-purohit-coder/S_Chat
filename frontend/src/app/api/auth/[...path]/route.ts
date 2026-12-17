@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 const BACKEND_BASE_URL = (
-  process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8001"
+  process.env.NEXT_PUBLIC_API_URL?.trim() || "http://127.0.0.1:8001"
 ).replace(/\/+$/, "");
 
 const ALLOWED_PATHS = new Set([

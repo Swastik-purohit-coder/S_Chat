@@ -6,8 +6,9 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
-from app.core.config import DATABASE_URL
+from app.core.config import DATABASE_URL, IS_PRODUCTION, IS_SERVERLESS
 
 
 class Base(DeclarativeBase):
@@ -71,9 +72,22 @@ def normalize_neon_pg8000_url(raw_url: str) -> tuple[str, dict[str, object]]:
 
 
 def create_db_engine(database_url: str | None = None) -> Engine:
-    """Create a pooled SQLAlchemy Engine configured for Neon over pg8000."""
+    """Create a SQLAlchemy Engine configured for Neon over pg8000.
+
+    Uses NullPool in serverless/production environments (where Neon's -pooler
+    handles pooling across ephemeral workers) and local connection pooling in
+    long-lived development processes.
+    """
     target_url = database_url if database_url is not None else DATABASE_URL
     normalized_url, connect_args = normalize_neon_pg8000_url(target_url)
+
+    if IS_SERVERLESS or IS_PRODUCTION:
+        return create_engine(
+            normalized_url,
+            connect_args=connect_args,
+            poolclass=NullPool,
+            pool_pre_ping=True,
+        )
 
     return create_engine(
         normalized_url,

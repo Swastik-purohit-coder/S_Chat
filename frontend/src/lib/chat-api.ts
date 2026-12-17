@@ -7,7 +7,7 @@ import type {
 } from "@/types/chat";
 
 const API_BASE_URL = (
-  process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8001"
+  process.env.NEXT_PUBLIC_API_URL?.trim() || "http://127.0.0.1:8001"
 ).replace(/\/+$/, "");
 
 export const CHAT_API_ENDPOINT = `${API_BASE_URL}/api/v1/chat/`;

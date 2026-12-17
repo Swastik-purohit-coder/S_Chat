@@ -1,4 +1,10 @@
-"""In-memory sliding-window rate limiting middleware for auth and chat endpoints."""
+"""In-memory sliding-window rate limiting middleware for auth and chat endpoints.
+
+Note on Serverless (Vercel):
+    Rate-limit buckets are stored in process memory per function instance.
+    They protect individual warm instances from burst traffic, but are not
+    globally shared across concurrent serverless workers or cold starts.
+"""
 
 from collections import defaultdict, deque
 import threading
@@ -9,8 +15,31 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 
-from app.core.config import RATE_LIMIT_AUTH_PER_MINUTE, RATE_LIMIT_CHAT_PER_MINUTE
+from app.core.config import (
+    IS_VERCEL,
+    RATE_LIMIT_AUTH_PER_MINUTE,
+    RATE_LIMIT_CHAT_PER_MINUTE,
+)
 from app.middleware.request_id import request_id_ctx
+
+
+def _extract_client_ip(request: Request) -> str:
+    """Resolve the caller IP safely without trusting arbitrary client headers."""
+    if IS_VERCEL:
+        # Vercel overwrites x-vercel-forwarded-for at its trusted edge proxy.
+        vercel_fwd = request.headers.get("x-vercel-forwarded-for", "").strip()
+        if vercel_fwd:
+            return vercel_fwd.split(",")[0].strip()
+
+        real_ip = request.headers.get("x-real-ip", "").strip()
+        if real_ip:
+            return real_ip
+
+        forwarded_for = request.headers.get("x-forwarded-for", "").strip()
+        if forwarded_for:
+            return forwarded_for.split(",")[0].strip()
+
+    return request.client.host if request.client else "unknown"
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
@@ -37,7 +66,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         bucket_name, max_requests = rule
-        client_host = request.client.host if request.client else "unknown"
+        client_host = _extract_client_ip(request)
         key = f"{bucket_name}:{client_host}"
         now = time.monotonic()
         cutoff = now - self.window_seconds
