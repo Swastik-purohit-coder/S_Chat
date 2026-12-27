@@ -162,17 +162,22 @@ export function MessageBubble({
             <span className="text-xs text-subtle">S_Chat is thinking...</span>
           </div>
         ) : isError ? (
-          <div
-            role="alert"
-            className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-200"
-          >
-            <p className="font-medium text-red-300">
-              Unable to generate response
-            </p>
-            <p className="mt-1 text-xs leading-relaxed text-red-200/90">
-              {message.errorMessage ||
-                "An unexpected error occurred. Please try again."}
-            </p>
+          <div className="space-y-2.5">
+            {message.content ? (
+              <MarkdownRenderer content={message.content} />
+            ) : null}
+            <div
+              role="alert"
+              className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-200"
+            >
+              <p className="font-medium text-red-300">
+                Unable to generate response
+              </p>
+              <p className="mt-1 text-xs leading-relaxed text-red-200/90">
+                {message.errorMessage ||
+                  "An unexpected error occurred. Please try again."}
+              </p>
+            </div>
           </div>
         ) : isStopped && !message.content ? (
           <p className="text-sm text-subtle italic">

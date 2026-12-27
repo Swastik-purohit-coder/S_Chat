@@ -6,7 +6,11 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.config import OLLAMA_MODEL
+from app.core.config import (
+    CHAT_MAX_CONTEXT_CHARS,
+    CHAT_MAX_CONTEXT_MESSAGES,
+    OLLAMA_MODEL,
+)
 from app.core.database import SessionLocal
 from app.core.exceptions import AppException, NotFoundError
 from app.models.base import utc_now
@@ -17,9 +21,10 @@ from app.services.conversation_service import derive_title, get_owned_conversati
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are S_Chat, a helpful AI assistant. "
-    "Give clear, accurate and well-structured answers."
+    "Provide clear, direct, accurate answers and clean, well-structured code when requested."
 )
-MAX_CONTEXT_MESSAGES = 40
+MAX_CONTEXT_MESSAGES = CHAT_MAX_CONTEXT_MESSAGES
+MAX_CONTEXT_CHARS = CHAT_MAX_CONTEXT_CHARS
 
 
 @dataclass
@@ -45,9 +50,28 @@ def _build_ollama_context(
         else DEFAULT_SYSTEM_PROMPT
     )
     context: list[dict[str, str]] = [{"role": "system", "content": sys_text}]
-    for role, content in prior_messages[-MAX_CONTEXT_MESSAGES:]:
-        if role in ("user", "assistant") and content.strip():
-            context.append({"role": role, "content": content})
+
+    # Keep the most recent turns that fit within both message and char budgets
+    # so prompt evaluation remains bounded on CPU-only Ollama instances.
+    remaining_chars = max(500, MAX_CONTEXT_CHARS - len(sys_text) - len(current_user_message))
+    selected_history: list[dict[str, str]] = []
+    for role, content in reversed(prior_messages[-MAX_CONTEXT_MESSAGES:]):
+        if role not in ("user", "assistant") or not content.strip():
+            continue
+        if len(content) > remaining_chars and selected_history:
+            break
+        trimmed = (
+            content
+            if len(content) <= remaining_chars
+            else f"...[earlier context trimmed]\n{content[-remaining_chars:]}"
+        )
+        selected_history.append({"role": role, "content": trimmed})
+        remaining_chars -= len(trimmed)
+        if remaining_chars <= 0:
+            break
+
+    selected_history.reverse()
+    context.extend(selected_history)
     context.append({"role": "user", "content": current_user_message})
     return context
 

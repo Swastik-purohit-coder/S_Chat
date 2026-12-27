@@ -112,23 +112,31 @@ Open [http://localhost:3000](http://localhost:3000).
 - URL: https://s-chat-iota.vercel.app
 - Hosting: Vercel
 
-**Backend**
+**Backend (Auth & Conversation Management)**
 - URL: https://s-chat-3ijy.vercel.app
 - Hosting: Vercel
-- Framework: FastAPI
+- Framework: FastAPI (`app.main:app`)
+
+**EC2 AI Inference Backend (Streaming & Long Generations)**
+- URL: https://ip-172-31-32-183.tail02d093.ts.net
+- Hosting: AWS EC2 (`127.0.0.1:8080` behind Tailscale Funnel -> local Ollama `127.0.0.1:11434`)
+- Entrypoint: `app.ec2_chat_app:app`
 
 **Backend Health Endpoints**
 - https://s-chat-3ijy.vercel.app/health
 - https://s-chat-3ijy.vercel.app/health/ready
+- https://ip-172-31-32-183.tail02d093.ts.net/health
+- https://ip-172-31-32-183.tail02d093.ts.net/health/ready
 
 **Production Environment Configuration**
 
-Frontend Vercel environment variable:
-`NEXT_PUBLIC_API_URL=https://s-chat-3ijy.vercel.app`
+Frontend Vercel environment variables:
+- `NEXT_PUBLIC_API_URL=https://s-chat-3ijy.vercel.app` (Auth & Conversations)
+- `NEXT_PUBLIC_CHAT_API_URL=https://ip-172-31-32-183.tail02d093.ts.net` (Direct EC2 SSE Chat Streaming — bypasses Vercel's 60-second limit)
 
-> **Note:** Updating `.env.example` or local `.env` files does not update Vercel automatically. Configure `NEXT_PUBLIC_API_URL` in the Vercel Dashboard for the frontend project and redeploy so the live frontend connects to the deployed backend.
+> **Note:** Updating `.env.example` or local `.env` files does not update Vercel automatically. Configure both `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_CHAT_API_URL` in the Vercel Dashboard for the frontend project and redeploy.
 
-Backend Vercel environment variables (names only; configure values securely in the Vercel Dashboard and never commit secrets):
+Backend Vercel & EC2 environment variables (names only; configure values securely and never commit secrets):
 - `ENVIRONMENT`
 - `DATABASE_URL`
 - `JWT_SECRET_KEY`
@@ -136,12 +144,18 @@ Backend Vercel environment variables (names only; configure values securely in t
 - `CORS_ORIGINS`
 - `COOKIE_SECURE`
 - `COOKIE_SAMESITE`
-- `OLLAMA_BASE_URL`
+- `OLLAMA_BASE_URL` (`http://127.0.0.1:11434` on EC2)
+- `OLLAMA_API_KEY`
 - `OLLAMA_MODEL`
+- `OLLAMA_THINK`
+- `OLLAMA_THINK_PARAM_MODE`
 - `OLLAMA_WARMUP_ON_STARTUP`
 - `OLLAMA_TIMEOUT_SECONDS`
+- `OLLAMA_NUM_CTX`
+- `OLLAMA_NUM_PREDICT`
+- `OLLAMA_GREETING_NUM_PREDICT`
 
-> **AI Runtime Note:** Live AI chat and regeneration in production require a separately hosted, authenticated HTTPS `OLLAMA_BASE_URL` endpoint. Localhost Ollama URLs (`http://127.0.0.1:11434`) cannot be reached from Vercel serverless functions.
+> **Architecture Note:** Chat inference (`/api/v1/chat/*`) is disabled on Vercel (`410 Gone`) and runs exclusively on the EC2 FastAPI service (`app.ec2_chat_app:app`) bound to `127.0.0.1:8080` behind Tailscale Funnel, while Ollama remains bound strictly to `127.0.0.1:11434` on EC2.
 
 ---
 

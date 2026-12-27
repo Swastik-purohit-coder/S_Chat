@@ -65,21 +65,35 @@ def build_allowed_origins() -> list[str]:
 ALLOWED_ORIGINS = build_allowed_origins()
 
 # Ollama AI Runtime
-_DEFAULT_OLLAMA_URL = "" if IS_PRODUCTION else "http://127.0.0.1:11434"
+_DEFAULT_OLLAMA_URL = "" if IS_SERVERLESS else "http://127.0.0.1:11434"
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", _DEFAULT_OLLAMA_URL).strip().rstrip("/")
+OLLAMA_API_KEY = os.getenv("OLLAMA_API_KEY", "").strip()
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen3:4b")
+# Controls whether internal thinking is forwarded/shown to the client (false = hide reasoning)
+OLLAMA_THINK = _env_bool("OLLAMA_THINK", default=False)
+# "auto" inspects /api/show so thinking-only models (e.g. Qwen3-4B-Thinking-2507) keep
+# Ollama's thinking/content parser intact instead of leaking <think> text into content.
+OLLAMA_THINK_PARAM_MODE = os.getenv("OLLAMA_THINK_PARAM_MODE", "auto").strip().lower()
+OLLAMA_CONNECT_TIMEOUT_SECONDS = float(
+    os.getenv("OLLAMA_CONNECT_TIMEOUT_SECONDS", "15.0")
+)
 OLLAMA_TIMEOUT_SECONDS = float(
-    os.getenv("OLLAMA_TIMEOUT_SECONDS", "240.0" if IS_SERVERLESS else "300.0")
+    os.getenv("OLLAMA_TIMEOUT_SECONDS", "55.0" if IS_SERVERLESS else "300.0")
 )
 OLLAMA_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "30m")
-OLLAMA_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "2048"))
-OLLAMA_NUM_PREDICT = int(os.getenv("OLLAMA_NUM_PREDICT", "1024"))
+OLLAMA_NUM_CTX = int(os.getenv("OLLAMA_NUM_CTX", "4096"))
+OLLAMA_NUM_PREDICT = int(os.getenv("OLLAMA_NUM_PREDICT", "4096"))
+OLLAMA_GREETING_NUM_PREDICT = int(os.getenv("OLLAMA_GREETING_NUM_PREDICT", "1536"))
 OLLAMA_TEMPERATURE = float(os.getenv("OLLAMA_TEMPERATURE", "0.6"))
 OLLAMA_TOP_P = float(os.getenv("OLLAMA_TOP_P", "0.9"))
 OLLAMA_WARMUP_ON_STARTUP = _env_bool(
     "OLLAMA_WARMUP_ON_STARTUP",
-    default=not (IS_PRODUCTION or IS_SERVERLESS),
+    default=not IS_SERVERLESS,
 )
+
+# Conversation context windowing (keeps prompt evaluation fast on CPU-hosted models)
+CHAT_MAX_CONTEXT_MESSAGES = int(os.getenv("CHAT_MAX_CONTEXT_MESSAGES", "16"))
+CHAT_MAX_CONTEXT_CHARS = int(os.getenv("CHAT_MAX_CONTEXT_CHARS", "6000"))
 
 # Neon Database
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()

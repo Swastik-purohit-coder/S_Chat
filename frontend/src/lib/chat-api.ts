@@ -10,9 +10,45 @@ const API_BASE_URL = (
   process.env.NEXT_PUBLIC_API_URL?.trim() || "http://127.0.0.1:8001"
 ).replace(/\/+$/, "");
 
-export const CHAT_API_ENDPOINT = `${API_BASE_URL}/api/v1/chat/`;
-export const CHAT_STREAM_ENDPOINT = `${API_BASE_URL}/api/v1/chat/stream`;
-export const CHAT_REGENERATE_ENDPOINT = `${API_BASE_URL}/api/v1/chat/regenerate`;
+function resolveChatApiBaseUrl(apiBaseUrl: string): string | null {
+  const explicitChatUrl = process.env.NEXT_PUBLIC_CHAT_API_URL
+    ?.trim()
+    .replace(/\/+$/, "");
+  if (explicitChatUrl) {
+    return explicitChatUrl;
+  }
+
+  // Allow sharing API_BASE_URL only for local single-server development.
+  // Production deployments must specify NEXT_PUBLIC_CHAT_API_URL so chat
+  // inference never silently falls back to Vercel's 60s serverless limit.
+  try {
+    const parsed = new URL(apiBaseUrl);
+    if (
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "::1"
+    ) {
+      return apiBaseUrl;
+    }
+  } catch {
+    // Unparseable base URL
+  }
+
+  return null;
+}
+
+const CHAT_API_BASE_URL = resolveChatApiBaseUrl(API_BASE_URL);
+
+export const IS_CHAT_ENDPOINT_CONFIGURED = CHAT_API_BASE_URL !== null;
+export const CHAT_API_ENDPOINT = CHAT_API_BASE_URL
+  ? `${CHAT_API_BASE_URL}/api/v1/chat/`
+  : "";
+export const CHAT_STREAM_ENDPOINT = CHAT_API_BASE_URL
+  ? `${CHAT_API_BASE_URL}/api/v1/chat/stream`
+  : "";
+export const CHAT_REGENERATE_ENDPOINT = CHAT_API_BASE_URL
+  ? `${CHAT_API_BASE_URL}/api/v1/chat/regenerate`
+  : "";
 export const CONVERSATIONS_ENDPOINT = `${API_BASE_URL}/api/v1/conversations/`;
 
 export type ChatErrorKind =
@@ -335,6 +371,14 @@ async function consumeSseStream(
   >,
   allowRefresh = true
 ): Promise<string> {
+  if (!url) {
+    throw new ChatApiError(
+      "AI inference endpoint (NEXT_PUBLIC_CHAT_API_URL) is not configured. Production chat must target the EC2 inference service.",
+      "provider",
+      503
+    );
+  }
+
   const { signal, onMeta, onThinking, onDelta, onDone } = options;
   let response: Response;
 
@@ -355,7 +399,7 @@ async function consumeSseStream(
       throw new ChatApiError("Request cancelled by user.", "aborted");
     }
     throw new ChatApiError(
-      "Unable to reach the S_Chat service. Please check your connection and try again.",
+      "Unable to reach the S_Chat AI inference server. Please verify the EC2 endpoint is online and try again.",
       "network"
     );
   }
@@ -383,6 +427,7 @@ async function consumeSseStream(
   const decoder = new TextDecoder();
   let buffer = "";
   let fullContent = "";
+  let sawDone = false;
 
   const handleParsedEvent = (
     parsed: { event: string; data: Record<string, unknown> } | null
@@ -420,6 +465,7 @@ async function consumeSseStream(
         onDelta?.(delta);
       }
     } else if (parsed.event === "done") {
+      sawDone = true;
       onDone?.({
         conversationId:
           typeof parsed.data.conversation_id === "string"
@@ -480,6 +526,20 @@ async function consumeSseStream(
     }
     throw new ChatApiError(
       "Connection interrupted while streaming AI response.",
+      "network"
+    );
+  }
+
+  if (!sawDone) {
+    if (!fullContent.trim()) {
+      throw new ChatApiError(
+        "AI stream ended before completion. The request may have timed out or been interrupted.",
+        "provider",
+        504
+      );
+    }
+    throw new ChatApiError(
+      "AI response stream was interrupted before completion. Click Retry or Regenerate to try again.",
       "network"
     );
   }

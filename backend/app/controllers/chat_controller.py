@@ -1,5 +1,7 @@
 """HTTP controller for authenticated chat completion, SSE streaming, and regeneration."""
 
+import asyncio
+from contextlib import suppress
 import json
 from uuid import UUID
 
@@ -17,6 +19,9 @@ from app.services.ai_service import (
     generate_ai_response,
     stream_ai_response,
 )
+
+_SSE_HEARTBEAT_SECONDS = 15.0
+_DISCONNECT_POLL_SECONDS = 0.5
 
 
 def _format_sse(event: str, data: dict[str, object]) -> str:
@@ -48,13 +53,92 @@ async def _stream_prepared_turn(
         completion_tokens: int | None = None
         final_status = MessageStatus.COMPLETED
         error_message: str | None = None
+        saw_terminal_event = False
+
+        queue: asyncio.Queue[tuple[str, object]] = asyncio.Queue()
+
+        async def produce_events() -> None:
+            try:
+                async for event in stream_ai_response(prepared.ollama_messages):
+                    await queue.put(("event", event))
+            except AIProviderError as error:
+                await queue.put(("provider_error", error))
+            except asyncio.CancelledError:
+                await queue.put(("cancelled", None))
+                raise
+            except Exception as error:
+                await queue.put(("unexpected_error", error))
+            finally:
+                await queue.put(("eof", None))
+
+        producer_task = asyncio.create_task(produce_events())
+
+        async def watch_disconnect() -> None:
+            while not producer_task.done():
+                if await http_request.is_disconnected():
+                    producer_task.cancel()
+                    return
+                await asyncio.sleep(_DISCONNECT_POLL_SECONDS)
+
+        watcher_task = asyncio.create_task(watch_disconnect())
 
         try:
-            async for event in stream_ai_response(prepared.ollama_messages):
+            while True:
                 if await http_request.is_disconnected():
+                    final_status = MessageStatus.STOPPED
+                    producer_task.cancel()
+                    break
+
+                try:
+                    kind, payload = await asyncio.wait_for(
+                        queue.get(),
+                        timeout=_SSE_HEARTBEAT_SECONDS,
+                    )
+                except asyncio.TimeoutError:
+                    # Keep Tailscale Funnel and browser connections alive while
+                    # CPU-only Ollama evaluates long prompts or pauses between tokens.
+                    yield ": keep-alive\n\n"
+                    continue
+
+                if kind == "eof":
+                    break
+
+                if kind == "cancelled":
                     final_status = MessageStatus.STOPPED
                     break
 
+                if kind == "provider_error":
+                    err = payload
+                    assert isinstance(err, AIProviderError)
+                    final_status = MessageStatus.ERROR
+                    error_message = str(err)
+                    saw_terminal_event = True
+                    yield _format_sse(
+                        "error",
+                        {
+                            "code": "ai_provider_error",
+                            "status_code": err.status_code,
+                            "message": error_message,
+                        },
+                    )
+                    break
+
+                if kind == "unexpected_error":
+                    final_status = MessageStatus.ERROR
+                    error_message = "Unexpected error while streaming AI response."
+                    saw_terminal_event = True
+                    yield _format_sse(
+                        "error",
+                        {
+                            "code": "internal_error",
+                            "status_code": 500,
+                            "message": error_message,
+                        },
+                    )
+                    break
+
+                event = payload
+                assert isinstance(event, dict)
                 event_type = str(event["type"])
                 if event_type == "thinking":
                     delta = str(event["delta"])
@@ -67,6 +151,7 @@ async def _stream_prepared_turn(
                 elif event_type == "done":
                     prompt_tokens = _as_int(event.get("prompt_tokens"))
                     completion_tokens = _as_int(event.get("completion_tokens"))
+                    saw_terminal_event = True
                     yield _format_sse(
                         "done",
                         {
@@ -77,46 +162,59 @@ async def _stream_prepared_turn(
                             "completion_tokens": completion_tokens,
                         },
                     )
-        except AIProviderError as error:
-            final_status = MessageStatus.ERROR
-            error_message = str(error)
-            yield _format_sse(
-                "error",
-                {
-                    "code": "ai_provider_error",
-                    "status_code": error.status_code,
-                    "message": error_message,
-                },
-            )
-        except Exception:
-            final_status = MessageStatus.ERROR
-            error_message = "Unexpected error while streaming AI response."
-            yield _format_sse(
-                "error",
-                {
-                    "code": "internal_error",
-                    "status_code": 500,
-                    "message": error_message,
-                },
-            )
+                    break
+
+            if not saw_terminal_event and final_status == MessageStatus.COMPLETED:
+                final_status = MessageStatus.ERROR
+                error_message = "AI stream ended unexpectedly before completion."
+                yield _format_sse(
+                    "error",
+                    {
+                        "code": "incomplete_stream",
+                        "status_code": 502,
+                        "message": error_message,
+                    },
+                )
+        except (asyncio.CancelledError, GeneratorExit):
+            final_status = MessageStatus.STOPPED
+            producer_task.cancel()
+            raise
         finally:
-            await run_in_threadpool(
-                chat_service.finalize_assistant_message,
-                prepared.conversation_id,
-                prepared.assistant_message_id,
-                content="".join(content_parts),
-                thinking_content="".join(thinking_parts) or None,
-                status=final_status,
-                error_message=error_message,
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
+            watcher_task.cancel()
+            if not producer_task.done():
+                producer_task.cancel()
+
+            # Detach DB finalization from Starlette's possibly-cancelled CancelScope
+            # so client disconnects still persist STOPPED status and partial content.
+            if not saw_terminal_event and final_status == MessageStatus.COMPLETED:
+                final_status = MessageStatus.STOPPED
+
+            loop = asyncio.get_running_loop()
+            persist_future = loop.run_in_executor(
+                None,
+                lambda: chat_service.finalize_assistant_message(
+                    prepared.conversation_id,
+                    prepared.assistant_message_id,
+                    content="".join(content_parts),
+                    thinking_content="".join(thinking_parts) or None,
+                    status=final_status,
+                    error_message=error_message,
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                ),
             )
+            with suppress(asyncio.CancelledError, Exception):
+                await asyncio.shield(persist_future)
+            with suppress(asyncio.CancelledError, Exception):
+                await watcher_task
+            with suppress(asyncio.CancelledError, Exception):
+                await producer_task
 
     return StreamingResponse(
         event_generator(),
         media_type="text/event-stream",
         headers={
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-cache, no-transform",
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
         },

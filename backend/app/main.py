@@ -10,6 +10,7 @@ from app.core.config import (
     ALLOWED_ORIGINS,
     APP_NAME,
     APP_VERSION,
+    IS_SERVERLESS,
     OLLAMA_MODEL,
     OLLAMA_WARMUP_ON_STARTUP,
 )
@@ -56,8 +57,29 @@ app.add_middleware(
 register_exception_handlers(app)
 
 app.include_router(auth_router)
-app.include_router(chat_router)
 app.include_router(conversation_router)
+
+if not IS_SERVERLESS:
+    # Local single-process development only; in Vercel production, AI inference
+    # is served by app.ec2_chat_app:app on EC2 to avoid the 60s serverless timeout.
+    app.include_router(chat_router)
+else:
+    @app.api_route(
+        "/api/v1/chat/{rest:path}",
+        methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+        include_in_schema=False,
+    )
+    async def disabled_vercel_chat_inference(rest: str = ""):
+        return JSONResponse(
+            status_code=410,
+            content={
+                "detail": "AI chat inference is disabled on Vercel serverless functions due to the 60-second execution limit. Send chat requests directly to the EC2 inference endpoint.",
+                "error": {
+                    "code": "vercel_inference_disabled",
+                    "message": "AI chat inference is disabled on Vercel serverless functions due to the 60-second execution limit. Send chat requests directly to the EC2 inference endpoint.",
+                },
+            },
+        )
 
 
 @app.get("/health")
